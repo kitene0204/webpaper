@@ -405,7 +405,8 @@ export class GasService {
         isNewGasConnected = true;
       }
 
-      const toParam = params.get('to') || params.get('student');
+      const rawToParam = params.get('to') || params.get('student');
+      const toParam = rawToParam && !rawToParam.includes('\uFFFD') ? rawToParam : null;
       const themeParam = params.get('theme') as any;
       const titleParam = params.get('title');
       const classParam = params.get('class');
@@ -535,10 +536,13 @@ export class GasService {
         }
 
         if (data && data.success && Array.isArray(data.students)) {
-          // Filter out internal config sheets (prefix '_') and default empty sheets (Sheet1, 시트1)
+          // Filter out internal config sheets (prefix '_'), empty corrupted UTF-8 sheets, and default empty sheets (Sheet1, 시트1)
           const validRemote = data.students.filter((remote: any) => {
             const name = (remote.name || '').trim();
             if (!name || name.startsWith('_')) {
+              return false;
+            }
+            if (name.includes('\uFFFD') && Number(remote.messageCount || 0) === 0) {
               return false;
             }
             if ((name === 'Sheet1' || name === '시트1') && data.students.length > 1) {
@@ -585,7 +589,7 @@ export class GasService {
    */
   public static async addStudent(name: string, gradeClass: string = '우리 반', theme?: any): Promise<{ success: boolean; student: Student }> {
     const trimmed = name.trim();
-    if (!trimmed) throw new Error('학생 이름을 입력해주세요.');
+    if (!trimmed || trimmed.includes('\uFFFD')) throw new Error('올바른 이름을 입력해주세요.');
 
     if (this.isConnected()) {
       try {
