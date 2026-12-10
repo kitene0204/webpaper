@@ -581,11 +581,12 @@ export const RollingBoard: React.FC<RollingBoardProps> = ({
         </div>
       )}
 
-      {/* Main Rolling Paper Target Area (Captured by html2canvas) */}
-      <div
-        id="rolling-paper-capture-target"
-        className={`max-w-6xl mx-auto my-6 rounded-3xl shadow-xl overflow-hidden border border-[#FFCA88]/40 transition-colors ${getBoardBgStyle()}`}
-      >
+      {/* Main Rolling Paper Target Area (Captured for image export) */}
+      <div className="max-w-6xl mx-auto my-6">
+        <div
+          id="rolling-paper-capture-target"
+          className={`w-full rounded-3xl shadow-xl overflow-hidden border border-[#FFCA88]/40 transition-colors ${getBoardBgStyle()}`}
+        >
         {/* Top Celebration Header Banner with Theme Harmonious Color */}
         <div
           style={{ backgroundColor: bannerBgColor }}
@@ -983,6 +984,7 @@ export const RollingBoard: React.FC<RollingBoardProps> = ({
           <div className="text-[11px] text-slate-400">
             소중한 마음을 이미지로 저장해 평생 간직하세요
           </div>
+        </div>
         </div>
       </div>
 

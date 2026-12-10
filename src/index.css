@@ -131,4 +131,8 @@
     border: none !important;
     border-radius: 0 !important;
   }
+  #rolling-paper-capture-target [data-html2canvas-ignore="true"],
+  #rolling-paper-capture-target [data-ignore-export="true"] {
+    display: none !important;
+  }
 }

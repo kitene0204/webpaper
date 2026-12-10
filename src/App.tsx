@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Navbar } from './components/Navbar';
 import { StudentBar } from './components/StudentBar';
 import { RollingBoard } from './components/RollingBoard';
@@ -9,10 +9,75 @@ import { GoogleAppsScriptModal } from './components/GoogleAppsScriptModal';
 import { ImageExportModal } from './components/ImageExportModal';
 import { ShareLinkModal } from './components/ShareLinkModal';
 
-import { Student, Message, RollingSettings, ThemeId } from './types';
+import { Student, Message, RollingSettings, ThemeId, StudentBoardConfig, LayoutId, FontId } from './types';
 import { THEMES, isHonorificTarget, getDefaultSubtitle } from './constants/themes';
 import { GasService } from './services/gasService';
 import { Sparkles, Database, Plus, RefreshCw, PenTool } from 'lucide-react';
+
+function buildSettingsForStudent(
+  student: Student,
+  savedCfg: StudentBoardConfig | undefined,
+  fallback: RollingSettings,
+  urlSettings?: Partial<RollingSettings>,
+  defaultThemeFallback: ThemeId = 'birthday'
+): RollingSettings {
+  const themeId =
+    (urlSettings?.theme as ThemeId | undefined) ||
+    savedCfg?.theme ||
+    student.customTheme ||
+    defaultThemeFallback;
+  const themeObj = THEMES[themeId] || THEMES.birthday;
+
+  const isHon =
+    typeof urlSettings?.honorificMode === 'boolean'
+      ? urlSettings.honorificMode
+      : typeof savedCfg?.honorificMode === 'boolean'
+        ? savedCfg.honorificMode
+        : typeof student.isHonorific === 'boolean'
+          ? student.isHonorific
+          : isHonorificTarget(student.name);
+
+  const sameThemeAsSaved = Boolean(savedCfg && savedCfg.theme === themeId);
+
+  const schoolClass =
+    urlSettings?.schoolClass ||
+    savedCfg?.schoolClass ||
+    (student.gradeClass && student.gradeClass !== '우리 반' ? student.gradeClass : undefined) ||
+    fallback.schoolClass ||
+    student.gradeClass ||
+    '우리 반';
+
+  const boardTitle =
+    urlSettings?.boardTitle ||
+    (sameThemeAsSaved ? savedCfg?.boardTitle : undefined) ||
+    themeObj.defaultTitleTemplate(student.name, isHon);
+
+  const boardSubtitle =
+    urlSettings?.boardSubtitle ||
+    (sameThemeAsSaved ? savedCfg?.boardSubtitle : undefined) ||
+    getDefaultSubtitle(themeId, isHon);
+
+  const titleColor =
+    urlSettings?.titleColor ||
+    (sameThemeAsSaved ? savedCfg?.titleColor : undefined) ||
+    themeObj.primaryColor;
+
+  return {
+    ...fallback,
+    targetStudentName: student.name,
+    theme: themeId,
+    layout: (urlSettings?.layout as LayoutId | undefined) || savedCfg?.layout || fallback.layout,
+    font: (urlSettings?.font as FontId | undefined) || savedCfg?.font || fallback.font,
+    schoolClass,
+    boardTitle,
+    boardSubtitle,
+    titleColor,
+    honorificMode: isHon,
+    showDate: savedCfg?.showDate ?? fallback.showDate,
+    showAuthorBadge: savedCfg?.showAuthorBadge ?? fallback.showAuthorBadge,
+    bgTexture: savedCfg?.bgTexture || fallback.bgTexture,
+  };
+}
 
 export default function App() {
   const [students, setStudents] = useState<Student[]>([]);
@@ -20,14 +85,24 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [isConnectedToGas, setIsConnectedToGas] = useState<boolean>(GasService.isConnected());
+  const [studentConfigs, setStudentConfigs] = useState<Record<string, StudentBoardConfig>>(() =>
+    GasService.getLocalStudentConfigs()
+  );
+  const currentStudentNameRef = useRef<string | null>(null);
 
-  // Board display settings (persisted across sessions + hydrated from shared link URL)
+  useEffect(() => {
+    currentStudentNameRef.current = currentStudent?.name || null;
+  }, [currentStudent]);
+
+  // Board display settings (persisted across sessions + hydrated from shared link URL / per-student config)
   const [settings, setSettings] = useState<RollingSettings>(() => {
     const saved = GasService.getLocalSettings();
     const { urlSettings, targetStudent } = GasService.initFromUrl();
-    const merged = { ...saved, ...urlSettings };
+    const localConfigs = GasService.getLocalStudentConfigs();
+    const recipient = targetStudent || saved?.targetStudentName;
+    const studentCfg = recipient ? localConfigs[recipient] : undefined;
+    const merged = { ...saved, ...studentCfg, ...urlSettings };
     const defaultTheme = (merged?.theme as ThemeId) || 'birthday';
-    const recipient = targetStudent || merged?.targetStudentName;
     const isHon = merged?.honorificMode ?? (recipient ? isHonorificTarget(recipient) : false);
 
     return {
@@ -58,7 +133,7 @@ export default function App() {
   // Active theme object
   const currentTheme = THEMES[settings.theme] || THEMES.birthday;
 
-  // Load students initially
+  // Load students and per-student board configs initially
   const loadStudents = useCallback(async () => {
     setLoading(true);
     try {
@@ -67,47 +142,58 @@ export default function App() {
         setIsConnectedToGas(true);
       }
 
-      let studentList = await GasService.getStudents();
-      const saved = GasService.getLocalSettings();
-      const activeClass = urlSettings?.schoolClass || saved?.schoolClass || settings.schoolClass || '우리 반';
+      const [rawStudentList, boardConfigs] = await Promise.all([
+        GasService.getStudents(),
+        GasService.getBoardConfigs(),
+      ]);
 
-      // If a specific student was requested in URL (?to=함수현 선생님)
+      let studentList = rawStudentList.map((s) => {
+        const cfg = boardConfigs[s.name];
+        if (!cfg) return s;
+        return {
+          ...s,
+          customTheme: cfg.theme || s.customTheme,
+          isHonorific: typeof cfg.honorificMode === 'boolean' ? cfg.honorificMode : s.isHonorific,
+          gradeClass: cfg.schoolClass || s.gradeClass,
+        };
+      });
+
+      setStudentConfigs(boardConfigs);
+      const saved = GasService.getLocalSettings();
+
+      // If a specific student was requested in URL (?to=강경욱 선생님)
       if (targetStudent) {
         let found = studentList.find((s) => s.name === targetStudent);
         const urlThemeId = urlSettings?.theme as ThemeId | undefined;
+        const activeClass =
+          urlSettings?.schoolClass ||
+          boardConfigs[targetStudent]?.schoolClass ||
+          saved?.schoolClass ||
+          '우리 반';
+
         if (!found) {
           const res = await GasService.addStudent(targetStudent, activeClass, urlThemeId || 'farewell');
           found = res.student;
-          studentList = await GasService.getStudents();
+          const refreshed = await GasService.getStudents();
+          studentList = refreshed.map((s) => {
+            const cfg = boardConfigs[s.name];
+            if (!cfg) return s;
+            return {
+              ...s,
+              customTheme: cfg.theme || s.customTheme,
+              isHonorific: typeof cfg.honorificMode === 'boolean' ? cfg.honorificMode : s.isHonorific,
+              gradeClass: cfg.schoolClass || s.gradeClass,
+            };
+          });
+          found = studentList.find((s) => s.name === targetStudent) || found;
         }
+
         setStudents(studentList);
         setCurrentStudent(found);
-        
-        // Priority for theme: URL param > student's saved theme > 'farewell'
-        const themeId = urlThemeId || found.customTheme || 'farewell';
-        const isHon = typeof urlSettings?.honorificMode === 'boolean'
-          ? urlSettings.honorificMode
-          : (found.isHonorific ?? (isHonorificTarget(found.name) || Boolean(saved?.honorificMode)));
 
-        // Priority for title & color: URL param > saved settings > default template
-        const resolvedTitle = urlSettings?.boardTitle || saved?.boardTitle || THEMES[themeId].defaultTitleTemplate(found.name, isHon);
-        const resolvedColor = urlSettings?.titleColor || saved?.titleColor || THEMES[themeId].primaryColor;
-
-        const resolvedSubtitle = urlSettings?.boardSubtitle || saved?.boardSubtitle || getDefaultSubtitle(themeId, isHon);
-
-        setSettings((s) => {
-          const updated: RollingSettings = {
-            ...s,
-            targetStudentName: found!.name,
-            theme: themeId,
-            schoolClass: activeClass,
-            honorificMode: isHon,
-            boardTitle: resolvedTitle,
-            boardSubtitle: resolvedSubtitle,
-            titleColor: resolvedColor,
-            layout: (urlSettings?.layout as any) || s.layout,
-            font: (urlSettings?.font as any) || s.font,
-          };
+        const savedCfg = boardConfigs[found.name];
+        setSettings((prev) => {
+          const updated = buildSettingsForStudent(found!, savedCfg, prev, urlSettings, 'farewell');
           GasService.saveLocalSettings(updated);
           return updated;
         });
@@ -116,45 +202,45 @@ export default function App() {
 
       setStudents(studentList);
       if (studentList.length > 0) {
-        // If currentStudent doesn't exist or isn't in list, select first
-        setCurrentStudent((prev) => {
-          if (prev && studentList.some((s) => s.name === prev.name)) {
-            return prev;
-          }
-          const initial = studentList[0];
-          const urlThemeId = urlSettings?.theme as ThemeId | undefined;
-          const themeId = urlThemeId || initial.customTheme || 'birthday';
-          const isHon = typeof urlSettings?.honorificMode === 'boolean'
-            ? urlSettings.honorificMode
-            : (initial.isHonorific ?? (isHonorificTarget(initial.name) || Boolean(saved?.honorificMode)));
-          
-          const resolvedTitle = urlSettings?.boardTitle || saved?.boardTitle || THEMES[themeId].defaultTitleTemplate(initial.name, isHon);
-          const resolvedSubtitle = urlSettings?.boardSubtitle || saved?.boardSubtitle || getDefaultSubtitle(themeId, isHon);
-          const resolvedColor = urlSettings?.titleColor || saved?.titleColor || THEMES[themeId].primaryColor;
+        const refName = currentStudentNameRef.current;
+        const savedName = saved?.targetStudentName;
 
-          setSettings((s) => {
-            const updated: RollingSettings = {
-              ...s,
-              targetStudentName: initial.name,
-              theme: themeId,
-              schoolClass: activeClass,
-              honorificMode: isHon,
-              boardTitle: resolvedTitle,
-              boardSubtitle: resolvedSubtitle,
-              titleColor: resolvedColor,
-              layout: (urlSettings?.layout as any) || s.layout,
-              font: (urlSettings?.font as any) || s.font,
-            };
-            GasService.saveLocalSettings(updated);
-            return updated;
-          });
-          return initial;
+        let initial =
+          (refName && studentList.find((s) => s.name === refName)) ||
+          (savedName && studentList.find((s) => s.name === savedName)) ||
+          undefined;
+
+        if (!initial) {
+          let latestConfigured: Student | undefined;
+          let latestTs = -1;
+          for (const s of studentList) {
+            const cfg = boardConfigs[s.name];
+            if (!cfg) continue;
+            const ts = cfg.updatedAt ? Date.parse(cfg.updatedAt) || 0 : 0;
+            if (ts > latestTs) {
+              latestTs = ts;
+              latestConfigured = s;
+            }
+          }
+          initial = latestConfigured;
+        }
+
+        if (!initial) {
+          initial = studentList.find((s) => s.messageCount > 0) || studentList[0];
+        }
+
+        setCurrentStudent(initial);
+        const savedCfg = boardConfigs[initial.name];
+        setSettings((prev) => {
+          const updated = buildSettingsForStudent(initial!, savedCfg, prev, urlSettings, 'birthday');
+          GasService.saveLocalSettings(updated);
+          return updated;
         });
       }
     } finally {
       setLoading(false);
     }
-  }, [settings.schoolClass]);
+  }, []);
 
   // Load messages for current student
   const loadMessages = useCallback(async (student: Student) => {
@@ -176,26 +262,12 @@ export default function App() {
     }
   }, [currentStudent, loadMessages]);
 
-  // Handle student selection
+  // Handle student selection without clobbering their saved board design/title
   const handleSelectStudent = (student: Student) => {
     setCurrentStudent(student);
-    const themeToApply = student.customTheme || settings.theme;
-    const isHon = student.isHonorific ?? (isHonorificTarget(student.name) || Boolean(settings.honorificMode));
-    
+    const savedCfg = studentConfigs[student.name] || GasService.getLocalStudentConfig(student.name);
     setSettings((prev) => {
-      const prevDefaultSubtitle = getDefaultSubtitle(prev.theme, Boolean(prev.honorificMode));
-      const isCustomizedSubtitle = prev.boardSubtitle && prev.boardSubtitle !== prevDefaultSubtitle;
-      const subtitleToApply = isCustomizedSubtitle ? prev.boardSubtitle : getDefaultSubtitle(themeToApply, isHon);
-
-      const updated: RollingSettings = {
-        ...prev,
-        targetStudentName: student.name,
-        theme: themeToApply,
-        honorificMode: isHon,
-        boardTitle: THEMES[themeToApply].defaultTitleTemplate(student.name, isHon),
-        boardSubtitle: subtitleToApply,
-        titleColor: THEMES[themeToApply].primaryColor,
-      };
+      const updated = buildSettingsForStudent(student, savedCfg, prev);
       GasService.saveLocalSettings(updated);
       return updated;
     });
@@ -205,20 +277,26 @@ export default function App() {
   const handleAddStudent = async (name: string, gradeClass: string, theme?: ThemeId) => {
     const res = await GasService.addStudent(name, gradeClass, theme);
     if (res.success) {
-      await loadStudents();
-      setCurrentStudent(res.student);
       const appliedTheme = theme || 'birthday';
       const isHon = isHonorificTarget(res.student.name);
-      setSettings((prev) => ({
-        ...prev,
+      const nextSettings: RollingSettings = {
+        ...settings,
         targetStudentName: res.student.name,
         theme: appliedTheme,
-        schoolClass: gradeClass,
+        schoolClass: gradeClass || settings.schoolClass || '우리 반',
         honorificMode: isHon,
         boardTitle: THEMES[appliedTheme].defaultTitleTemplate(res.student.name, isHon),
-        boardSubtitle: prev.boardSubtitle || getDefaultSubtitle(appliedTheme, isHon),
+        boardSubtitle: getDefaultSubtitle(appliedTheme, isHon),
         titleColor: THEMES[appliedTheme].primaryColor,
-      }));
+      };
+      const cfg = GasService.extractBoardConfig(nextSettings, res.student.name);
+      currentStudentNameRef.current = res.student.name;
+      setCurrentStudent(res.student);
+      setSettings(nextSettings);
+      setStudentConfigs((prev) => ({ ...prev, [res.student.name]: cfg }));
+      GasService.saveLocalSettings(nextSettings);
+      await GasService.saveStudentBoardConfig(res.student.name, nextSettings);
+      await loadStudents();
     }
   };
 
@@ -313,9 +391,9 @@ export default function App() {
     setIsComposeModalOpen(true);
   };
 
-  // Handle saving design/theme settings with instant sync to recipient student & persistence
+  // Handle saving design/theme settings with instant sync to recipient student & Google Sheets persistence
   const handleSaveThemeSettings = async (newSettings: RollingSettings, newRecipientName?: string) => {
-    const targetName = (newRecipientName || newSettings.targetStudentName || '').trim();
+    const targetName = (newRecipientName || newSettings.targetStudentName || currentStudent?.name || '').trim();
     const isHon = Boolean(newSettings.honorificMode);
     const chosenClass = (newSettings.schoolClass || '').trim() || '우리 반';
     
@@ -334,41 +412,50 @@ export default function App() {
     setStudents((prev) => prev.map((s) => ({ ...s, gradeClass: chosenClass })));
 
     if (targetName) {
+      const cfg = GasService.extractBoardConfig(mergedSettings, targetName);
+      setStudentConfigs((prev) => ({ ...prev, [targetName]: cfg }));
+
       // 1. If recipient matches current student, sync class & honorific
       if (currentStudent && currentStudent.name === targetName) {
-        const updated = {
+        const updated: Student = {
           ...currentStudent,
           gradeClass: chosenClass,
           isHonorific: isHon,
           customTheme: mergedSettings.theme,
         };
+        currentStudentNameRef.current = updated.name;
         setCurrentStudent(updated);
-        setStudents((prev) =>
-          prev.map((s) => (s.name === targetName ? updated : s))
-        );
-        GasService.saveLocalStudents(
-          students.map((s) => (s.name === targetName ? updated : s))
-        );
+        setStudents((prev) => {
+          const next = prev.map((s) =>
+            s.name === targetName ? updated : { ...s, gradeClass: chosenClass }
+          );
+          GasService.saveLocalStudents(next);
+          return next;
+        });
+        await GasService.saveStudentBoardConfig(targetName, mergedSettings);
         return;
       }
 
       // 2. If student with targetName already exists in student list, select them
       const existing = students.find((s) => s.name === targetName);
       if (existing) {
-        const updated = {
+        const updated: Student = {
           ...existing,
           gradeClass: chosenClass,
           isHonorific: isHon,
           customTheme: mergedSettings.theme,
         };
+        currentStudentNameRef.current = updated.name;
         setCurrentStudent(updated);
         loadMessages(updated);
-        setStudents((prev) =>
-          prev.map((s) => (s.name === targetName ? updated : s))
-        );
-        GasService.saveLocalStudents(
-          students.map((s) => (s.name === targetName ? updated : s))
-        );
+        setStudents((prev) => {
+          const next = prev.map((s) =>
+            s.name === targetName ? updated : { ...s, gradeClass: chosenClass }
+          );
+          GasService.saveLocalStudents(next);
+          return next;
+        });
+        await GasService.saveStudentBoardConfig(targetName, mergedSettings);
         return;
       }
 
@@ -376,27 +463,45 @@ export default function App() {
       if (currentStudent) {
         const oldName = currentStudent.name;
         const updated = await GasService.renameStudent(
-          oldName, 
-          targetName, 
-          chosenClass, 
+          oldName,
+          targetName,
+          chosenClass,
           mergedSettings.theme
         );
         updated.isHonorific = isHon;
-        setStudents((prev) =>
-          prev.map((s) => (s.name === oldName ? updated : s))
-        );
+        currentStudentNameRef.current = updated.name;
+        setStudentConfigs((prev) => {
+          const next = { ...prev };
+          delete next[oldName];
+          next[targetName] = cfg;
+          return next;
+        });
+        setStudents((prev) => {
+          const next = prev.map((s) =>
+            s.name === oldName ? updated : { ...s, gradeClass: chosenClass }
+          );
+          GasService.saveLocalStudents(next);
+          return next;
+        });
         setCurrentStudent(updated);
         loadMessages(updated);
+        await GasService.saveStudentBoardConfig(targetName, mergedSettings);
       } else {
         const res = await GasService.addStudent(
-          targetName, 
-          chosenClass, 
+          targetName,
+          chosenClass,
           mergedSettings.theme
         );
         res.student.isHonorific = isHon;
-        setStudents((prev) => [...prev, res.student]);
+        currentStudentNameRef.current = res.student.name;
+        setStudents((prev) => {
+          const next = [...prev.map((s) => ({ ...s, gradeClass: chosenClass })), res.student];
+          GasService.saveLocalStudents(next);
+          return next;
+        });
         setCurrentStudent(res.student);
         loadMessages(res.student);
+        await GasService.saveStudentBoardConfig(targetName, mergedSettings);
       }
     }
   };

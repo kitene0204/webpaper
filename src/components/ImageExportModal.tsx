@@ -50,14 +50,46 @@ export const ImageExportModal: React.FC<ImageExportModalProps> = ({
   const generateImage = async () => {
     setLoading(true);
     setError(null);
+    const hiddenElements: Array<{
+      el: HTMLElement;
+      prevDisplay: string;
+      prevPriority: string;
+    }> = [];
+
     try {
       const element = document.getElementById('rolling-paper-capture-target');
       if (!element) {
         throw new Error('롤링페이퍼 보드 요소를 찾을 수 없습니다.');
       }
 
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+
       // Small delay to allow fonts and decorative stickers to settle
       await new Promise((r) => setTimeout(r, 250));
+
+      // Collapse ignored UI before measuring dimensions so no trailing gap remains
+      const ignoredNodes = element.querySelectorAll<HTMLElement>(
+        '[data-html2canvas-ignore="true"], [data-ignore-export="true"]'
+      );
+      ignoredNodes.forEach((el) => {
+        hiddenElements.push({
+          el,
+          prevDisplay: el.style.getPropertyValue('display'),
+          prevPriority: el.style.getPropertyPriority('display'),
+        });
+        el.style.setProperty('display', 'none', 'important');
+      });
+
+      // Wait two animation frames so layout reflows cleanly to the post-filter height
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+
+      const rect = element.getBoundingClientRect();
+      const captureWidth = Math.ceil(Math.max(element.offsetWidth, rect.width));
+      const captureHeight = Math.ceil(Math.max(element.offsetHeight, rect.height));
 
       const filterIgnored = (node: Node) => {
         if (node instanceof Element) {
@@ -69,29 +101,43 @@ export const ImageExportModal: React.FC<ImageExportModalProps> = ({
         return true;
       };
 
+      const baseOptions = {
+        cacheBust: true,
+        width: captureWidth,
+        height: captureHeight,
+        filter: filterIgnored,
+        style: {
+          margin: '0',
+          marginTop: '0',
+          marginRight: '0',
+          marginBottom: '0',
+          marginLeft: '0',
+          transform: 'none',
+          boxShadow: 'none',
+          boxSizing: 'border-box',
+        },
+      };
+
       let url = '';
       try {
         url = await toPng(element, {
-          cacheBust: true,
+          ...baseOptions,
           pixelRatio: 2, // 2x high resolution for crisp print and text
-          filter: filterIgnored,
         });
       } catch (firstErr) {
         console.warn('toPng default failed, trying fallback with skipFonts: true', firstErr);
         try {
           url = await toPng(element, {
-            cacheBust: true,
+            ...baseOptions,
             pixelRatio: 1.5,
             skipFonts: true,
-            filter: filterIgnored,
           });
         } catch (secondErr) {
           console.warn('toPng 1.5x failed, trying 1x standard resolution', secondErr);
           url = await toPng(element, {
-            cacheBust: true,
+            ...baseOptions,
             pixelRatio: 1,
             skipFonts: true,
-            filter: filterIgnored,
           });
         }
       }
@@ -105,6 +151,13 @@ export const ImageExportModal: React.FC<ImageExportModalProps> = ({
       console.error('Image capture error', err);
       setError(err?.message || '이미지 생성 중 오류가 발생했습니다.');
     } finally {
+      hiddenElements.forEach(({ el, prevDisplay, prevPriority }) => {
+        if (prevDisplay) {
+          el.style.setProperty('display', prevDisplay, prevPriority);
+        } else {
+          el.style.removeProperty('display');
+        }
+      });
       setLoading(false);
     }
   };

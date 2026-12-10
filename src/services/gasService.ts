@@ -1,10 +1,12 @@
-import { Student, Message, RollingSettings } from '../types';
+import { Student, Message, RollingSettings, StudentBoardConfig } from '../types';
 import { isHonorificTarget } from '../constants/themes';
 
 const STORAGE_KEY_GAS_URL = 'rolling_gas_app_url';
 const STORAGE_KEY_STUDENTS = 'rolling_local_students_v2';
 const STORAGE_KEY_MESSAGES = 'rolling_local_messages_v2';
 const STORAGE_KEY_SETTINGS = 'rolling_board_settings_v2';
+const STORAGE_KEY_STUDENT_CONFIGS = 'rolling_student_configs_v1';
+const CONFIG_SHEET_NAME = '_ROLLING_CONFIG_';
 
 // Initial sample data for instant exploration
 const INITIAL_STUDENTS: Student[] = [
@@ -273,6 +275,8 @@ const INITIAL_MESSAGES: Record<string, Message[]> = {
 export const DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbwQHvgwDg4D-o5c0n3n-Pyx4pW7ZpNLRIJlpjGUY0yZ2FQimYIw71m9Wx9bhhiMDEnk/exec';
 
 export class GasService {
+  private static remoteConfigRowIds: Record<string, string[]> = {};
+
   private static gasUrl: string = (() => {
     if (typeof window === 'undefined') return DEFAULT_GAS_URL;
     try {
@@ -531,29 +535,34 @@ export class GasService {
         }
 
         if (data && data.success && Array.isArray(data.students)) {
-          // Filter out default empty sheets (Sheet1, 시트1, _ROLLING_CONFIG_) if there are student sheets
+          // Filter out internal config sheets (prefix '_') and default empty sheets (Sheet1, 시트1)
           const validRemote = data.students.filter((remote: any) => {
             const name = (remote.name || '').trim();
-            if ((name === 'Sheet1' || name === '시트1' || name === '_ROLLING_CONFIG_') && data.students.length > 1) {
+            if (!name || name.startsWith('_')) {
               return false;
             }
-            if (name === '_ROLLING_CONFIG_') return false;
+            if ((name === 'Sheet1' || name === '시트1') && data.students.length > 1) {
+              return false;
+            }
             return true;
           });
 
           if (validRemote.length > 0) {
-            // Merge with local metadata if exists
+            // Merge with local metadata and per-student board configs if available
             const localStudents = this.getLocalStudents();
             const localMap = new Map(localStudents.map(s => [s.name, s]));
+            const localConfigs = this.getLocalStudentConfigs();
             
             const merged: Student[] = validRemote.map((remote: any) => {
               const local = localMap.get(remote.name);
+              const localCfg = localConfigs[remote.name];
               return {
                 id: remote.id || `student_${remote.name}`,
                 name: remote.name,
                 messageCount: remote.messageCount || 0,
-                gradeClass: local?.gradeClass || '우리 반',
-                customTheme: local?.customTheme || 'birthday',
+                gradeClass: localCfg?.schoolClass || local?.gradeClass || '우리 반',
+                customTheme: localCfg?.theme || local?.customTheme,
+                isHonorific: localCfg?.honorificMode ?? local?.isHonorific,
                 lastUpdated: remote.lastUpdated || new Date().toISOString(),
               };
             });
@@ -604,7 +613,7 @@ export class GasService {
       name: trimmed,
       gradeClass: gradeClass,
       messageCount: existingIndex >= 0 ? students[existingIndex].messageCount : 0,
-      customTheme: theme || 'birthday',
+      customTheme: theme || (existingIndex >= 0 ? students[existingIndex].customTheme : undefined) || 'birthday',
       lastUpdated: new Date().toISOString(),
     };
 
@@ -673,6 +682,24 @@ export class GasService {
       updatedStudent.messageCount = allMessages[trimmedNew].length;
     }
 
+    // Migrate per-student board config if any
+    const configs = this.getLocalStudentConfigs();
+    if (configs[oldName]) {
+      configs[trimmedNew] = {
+        ...configs[oldName],
+        targetStudentName: trimmedNew,
+        schoolClass: newGradeClass || configs[oldName].schoolClass,
+        theme: newTheme || configs[oldName].theme,
+        updatedAt: new Date().toISOString(),
+      };
+      delete configs[oldName];
+      this.saveAllLocalStudentConfigs(configs);
+    }
+    if (this.remoteConfigRowIds[oldName]) {
+      this.remoteConfigRowIds[trimmedNew] = this.remoteConfigRowIds[oldName];
+      delete this.remoteConfigRowIds[oldName];
+    }
+
     return updatedStudent;
   }
 
@@ -688,6 +715,13 @@ export class GasService {
     const all = this.getAllLocalMessages();
     delete all[studentName];
     this.saveAllLocalMessages(all);
+
+    // Also remove local per-student board config
+    const configs = this.getLocalStudentConfigs();
+    if (configs[studentName]) {
+      delete configs[studentName];
+      this.saveAllLocalStudentConfigs(configs);
+    }
     return true;
   }
 
@@ -921,6 +955,238 @@ export class GasService {
     } catch (err) {
       console.warn('saveLocalSettings error', err);
     }
+  }
+
+  public static extractBoardConfig(settings: RollingSettings, studentName?: string): StudentBoardConfig {
+    return {
+      targetStudentName: (studentName || settings.targetStudentName || '').trim(),
+      theme: settings.theme,
+      layout: settings.layout,
+      font: settings.font,
+      schoolClass: settings.schoolClass || '우리 반',
+      boardTitle: settings.boardTitle,
+      boardSubtitle: settings.boardSubtitle,
+      titleColor: settings.titleColor,
+      honorificMode: settings.honorificMode,
+      showDate: settings.showDate,
+      showAuthorBadge: settings.showAuthorBadge,
+      bgTexture: settings.bgTexture,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  public static getLocalStudentConfigs(): Record<string, StudentBoardConfig> {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_STUDENT_CONFIGS);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  public static getLocalStudentConfig(studentName: string): StudentBoardConfig | undefined {
+    const key = (studentName || '').trim();
+    if (!key) return undefined;
+    const all = this.getLocalStudentConfigs();
+    return all[key];
+  }
+
+  public static saveLocalStudentConfig(studentName: string, config: StudentBoardConfig): void {
+    const key = (studentName || '').trim();
+    if (!key || typeof window === 'undefined') return;
+    const all = this.getLocalStudentConfigs();
+    all[key] = { ...config, targetStudentName: key };
+    this.saveAllLocalStudentConfigs(all);
+  }
+
+  private static saveAllLocalStudentConfigs(configs: Record<string, StudentBoardConfig>): void {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(STORAGE_KEY_STUDENT_CONFIGS, JSON.stringify(configs));
+    } catch (err) {
+      console.warn('saveAllLocalStudentConfigs error', err);
+    }
+  }
+
+  private static parseConfigTimestamp(value?: string): number {
+    if (!value) return 0;
+    const normalized = value.includes('T') ? value : value.replace(' ', 'T');
+    const parsed = Date.parse(normalized);
+    if (!Number.isNaN(parsed)) return parsed;
+    const direct = Date.parse(value);
+    return Number.isNaN(direct) ? 0 : direct;
+  }
+
+  /**
+   * Load per-student board configs (theme, title, subtitle, layout, honorific)
+   * from Google Sheets `_ROLLING_CONFIG_` and merge with local cache by timestamp.
+   */
+  public static async getBoardConfigs(): Promise<Record<string, StudentBoardConfig>> {
+    const localConfigs = { ...this.getLocalStudentConfigs() };
+
+    if (this.isConnected()) {
+      try {
+        let data: any = null;
+        try {
+          const getUrl = `${this.gasUrl}${this.gasUrl.includes('?') ? '&' : '?'}action=getMessages&student=${encodeURIComponent(CONFIG_SHEET_NAME)}&t=${Date.now()}`;
+          const getRes = await fetch(getUrl);
+          if (getRes.ok) {
+            data = await getRes.json();
+          }
+        } catch {
+          try {
+            const response = await fetch(this.gasUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ action: 'getMessages', studentName: CONFIG_SHEET_NAME }),
+            });
+            if (response.ok) {
+              data = await response.json();
+            }
+          } catch (postErr) {
+            console.warn('GAS getBoardConfigs POST fallback failed', postErr);
+          }
+        }
+
+        if (data && data.success && Array.isArray(data.messages)) {
+          const rowIdsByStudent: Record<string, string[]> = {};
+          const latestRemote: Record<string, { config: StudentBoardConfig; ts: number }> = {};
+
+          for (const m of data.messages) {
+            if (!m || typeof m.content !== 'string') continue;
+            let parsed: any = null;
+            try {
+              parsed = JSON.parse(m.content);
+            } catch {
+              continue;
+            }
+            if (!parsed || typeof parsed !== 'object') continue;
+
+            const studentKey = String(parsed.targetStudentName || m.author || '').trim();
+            if (!studentKey) continue;
+
+            if (m.id) {
+              if (!rowIdsByStudent[studentKey]) {
+                rowIdsByStudent[studentKey] = [];
+              }
+              rowIdsByStudent[studentKey].push(String(m.id));
+            }
+
+            const ts = this.parseConfigTimestamp(parsed.updatedAt || m.createdAt);
+            const existing = latestRemote[studentKey];
+            if (!existing || ts >= existing.ts) {
+              latestRemote[studentKey] = {
+                config: {
+                  ...parsed,
+                  targetStudentName: studentKey,
+                },
+                ts,
+              };
+            }
+          }
+
+          this.remoteConfigRowIds = rowIdsByStudent;
+
+          for (const [studentKey, remoteEntry] of Object.entries(latestRemote)) {
+            const localCfg = localConfigs[studentKey];
+            const localTs = localCfg ? this.parseConfigTimestamp(localCfg.updatedAt) : 0;
+            if (!localCfg || remoteEntry.ts >= localTs) {
+              localConfigs[studentKey] = remoteEntry.config;
+            }
+          }
+
+          this.saveAllLocalStudentConfigs(localConfigs);
+        }
+      } catch (err) {
+        console.warn('getBoardConfigs failed, using local configs', err);
+      }
+    }
+
+    return localConfigs;
+  }
+
+  /**
+   * Persist per-student board config locally and to Google Sheets `_ROLLING_CONFIG_`.
+   */
+  public static async saveStudentBoardConfig(studentName: string, settings: RollingSettings): Promise<boolean> {
+    const trimmedName = (studentName || '').trim();
+    if (!trimmedName) return false;
+
+    const config = this.extractBoardConfig(settings, trimmedName);
+    this.saveLocalStudentConfig(trimmedName, config);
+
+    // Sync student metadata in local student cache
+    const students = this.getLocalStudents();
+    let changed = false;
+    const updatedStudents = students.map((s) => {
+      if (s.name === trimmedName) {
+        changed = true;
+        return {
+          ...s,
+          customTheme: config.theme,
+          isHonorific: config.honorificMode,
+          gradeClass: config.schoolClass,
+        };
+      }
+      return s;
+    });
+    if (changed) {
+      this.saveLocalStudents(updatedStudents);
+    }
+
+    if (this.isConnected()) {
+      const oldIds = [...(this.remoteConfigRowIds[trimmedName] || [])];
+      const newId = 'cfg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
+
+      try {
+        const response = await fetch(this.gasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'addMessage',
+            studentName: CONFIG_SHEET_NAME,
+            id: newId,
+            author: trimmedName,
+            content: JSON.stringify(config),
+            sticker: '⚙️',
+            color: 'white',
+            font: 'pretendard',
+            isSecret: false,
+            createdAt: config.updatedAt,
+          }),
+        });
+
+        if (response.ok) {
+          const data = await response.json();
+          if (data && data.success) {
+            this.remoteConfigRowIds[trimmedName] = [newId];
+            // Clean up previous config rows for this student only after new row succeeded
+            for (const oldId of oldIds) {
+              if (!oldId || oldId === newId) continue;
+              try {
+                await fetch(this.gasUrl, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                  body: JSON.stringify({
+                    action: 'deleteMessage',
+                    studentName: CONFIG_SHEET_NAME,
+                    messageId: oldId,
+                  }),
+                });
+              } catch {
+                // Best-effort cleanup; ignore transient errors
+              }
+            }
+            return true;
+          }
+        }
+      } catch (err) {
+        console.warn('GAS saveStudentBoardConfig error, saved locally', err);
+      }
+    }
+
+    return true;
   }
 
   public static updateAllStudentsGradeClass(newGradeClass: string): Student[] {

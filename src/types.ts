@@ -71,6 +71,22 @@ export interface RollingSettings {
   honorificMode?: boolean; // 존댓말 / 경어체 모드 (선생님, 부모님, 어른께 보낼 때)
 }
 
+export interface StudentBoardConfig {
+  targetStudentName?: string;
+  theme: ThemeId;
+  layout: LayoutId;
+  font: FontId;
+  schoolClass: string;
+  boardTitle: string;
+  boardSubtitle?: string;
+  titleColor?: string;
+  honorificMode?: boolean;
+  showDate?: boolean;
+  showAuthorBadge?: boolean;
+  bgTexture?: RollingSettings['bgTexture'];
+  updatedAt?: string;
+}
+
 export interface PlacedSticker {
   id: string;
   emoji: string;
