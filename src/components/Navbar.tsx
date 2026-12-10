@@ -54,12 +54,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           
           {/* Logo & Title */}
           <div className="flex items-center gap-3 shrink-0">
-            <div 
+            <a
+              href="https://portal-beige-kappa.vercel.app/"
+              title="창민 포털 홈으로"
+              aria-label="창민 포털 홈으로"
               style={{ backgroundColor: settings.titleColor || currentTheme.primaryColor }}
-              className="w-10 h-10 rounded-2xl flex items-center justify-center text-xl shadow-xs border border-white/40 text-white transition-colors duration-300"
+              className="w-10 h-10 rounded-2xl flex items-center justify-center text-xl shadow-xs border border-white/40 text-white transition-colors duration-300 cursor-pointer hover:scale-105"
             >
               {currentTheme.bannerIcon}
-            </div>
+            </a>
             <div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-lg tracking-tight text-slate-800 font-title font-semibold">
