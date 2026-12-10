@@ -89,6 +89,8 @@ export default function App() {
     GasService.getLocalStudentConfigs()
   );
   const currentStudentNameRef = useRef<string | null>(null);
+  const messagesRequestIdRef = useRef<number>(0);
+  const loadedInitialStudentRef = useRef<string | null>(null);
 
   useEffect(() => {
     currentStudentNameRef.current = currentStudent?.name || null;
@@ -132,6 +134,19 @@ export default function App() {
 
   // Active theme object
   const currentTheme = THEMES[settings.theme] || THEMES.birthday;
+
+  // Load messages for current student (latest request wins)
+  const loadMessages = useCallback(async (student: Student) => {
+    const reqId = ++messagesRequestIdRef.current;
+    try {
+      const msgs = await GasService.getMessages(student.name);
+      if (reqId === messagesRequestIdRef.current) {
+        setMessages(msgs);
+      }
+    } catch (err) {
+      console.error('Failed to load messages:', err);
+    }
+  }, []);
 
   // Load students and per-student board configs initially
   const loadStudents = useCallback(async () => {
@@ -188,6 +203,7 @@ export default function App() {
           found = studentList.find((s) => s.name === targetStudent) || found;
         }
 
+        loadedInitialStudentRef.current = found.name;
         setStudents(studentList);
         setCurrentStudent(found);
 
@@ -197,6 +213,7 @@ export default function App() {
           GasService.saveLocalSettings(updated);
           return updated;
         });
+        await loadMessages(found);
         return;
       }
 
@@ -229,6 +246,7 @@ export default function App() {
           initial = studentList.find((s) => s.messageCount > 0) || studentList[0];
         }
 
+        loadedInitialStudentRef.current = initial.name;
         setCurrentStudent(initial);
         const savedCfg = boardConfigs[initial.name];
         setSettings((prev) => {
@@ -236,21 +254,12 @@ export default function App() {
           GasService.saveLocalSettings(updated);
           return updated;
         });
+        await loadMessages(initial);
       }
     } finally {
       setLoading(false);
     }
-  }, []);
-
-  // Load messages for current student
-  const loadMessages = useCallback(async (student: Student) => {
-    try {
-      const msgs = await GasService.getMessages(student.name);
-      setMessages(msgs);
-    } catch (err) {
-      console.error('Failed to load messages:', err);
-    }
-  }, []);
+  }, [loadMessages]);
 
   useEffect(() => {
     loadStudents();
@@ -258,6 +267,10 @@ export default function App() {
 
   useEffect(() => {
     if (currentStudent) {
+      if (loadedInitialStudentRef.current === currentStudent.name) {
+        loadedInitialStudentRef.current = null;
+        return;
+      }
       loadMessages(currentStudent);
     }
   }, [currentStudent, loadMessages]);

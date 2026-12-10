@@ -30,7 +30,7 @@ interface ThemeSettingsModalProps {
   onClose: () => void;
   settings: RollingSettings;
   currentStudent: Student | null;
-  onSaveSettings: (newSettings: RollingSettings, newRecipientName?: string) => void;
+  onSaveSettings: (newSettings: RollingSettings, newRecipientName?: string) => void | Promise<void>;
 }
 
 export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({
@@ -41,6 +41,7 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({
   onSaveSettings,
 }) => {
   const [formSettings, setFormSettings] = useState<RollingSettings>(settings);
+  const [saving, setSaving] = useState(false);
   const [recipientName, setRecipientName] = useState<string>(
     settings.targetStudentName || currentStudent?.name || ''
   );
@@ -111,15 +112,20 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({
 
   const handleThemeChange = (newTheme: ThemeId) => {
     const themeColor = THEMES[newTheme]?.primaryColor || '#DE7272';
-    // Match the theme color to the new theme while keeping user's custom title/subtitle intact
+    const activeName = recipientName.trim() || currentStudent?.name || (isHonorific ? '선생님' : '친구');
+    // Match theme color and update title if it was still the previous theme's untouched default
     setFormSettings(prev => {
+      const prevDefaultTitle = THEMES[prev.theme]?.defaultTitleTemplate(activeName, isHonorific);
+      const isCustomizedTitle = Boolean(prev.boardTitle && prev.boardTitle !== prevDefaultTitle);
       const prevDefaultSubtitle = getDefaultSubtitle(prev.theme, isHonorific);
       const isCustomizedSubtitle = prev.boardSubtitle && prev.boardSubtitle !== prevDefaultSubtitle;
       return {
         ...prev,
         theme: newTheme,
         titleColor: themeColor,
-        boardTitle: prev.boardTitle || THEMES[newTheme]?.defaultTitleTemplate(recipientName || currentStudent?.name || (isHonorific ? '선생님' : '친구'), isHonorific),
+        boardTitle: isCustomizedTitle
+          ? prev.boardTitle
+          : THEMES[newTheme]?.defaultTitleTemplate(activeName, isHonorific),
         boardSubtitle: isCustomizedSubtitle ? prev.boardSubtitle : getDefaultSubtitle(newTheme, isHonorific),
       };
     });
@@ -156,8 +162,9 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({
     setFormSettings(prev => ({ ...prev, titleColor: currentThemeObj.primaryColor }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const finalRecipient = recipientName.trim() || currentStudent?.name || (isHonorific ? '선생님' : '우리 친구');
     const finalSettings: RollingSettings = {
       ...formSettings,
@@ -167,8 +174,13 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({
       boardTitle: formSettings.boardTitle || currentThemeObj.defaultTitleTemplate(finalRecipient, isHonorific),
       boardSubtitle: formSettings.boardSubtitle?.trim() || getDefaultSubtitle(formSettings.theme, isHonorific),
     };
-    onSaveSettings(finalSettings, finalRecipient);
-    onClose();
+    setSaving(true);
+    try {
+      await onSaveSettings(finalSettings, finalRecipient);
+    } finally {
+      setSaving(false);
+      onClose();
+    }
   };
 
   return (
@@ -691,11 +703,12 @@ export const ThemeSettingsModal: React.FC<ThemeSettingsModalProps> = ({
           <div className="pt-2">
             <button
               type="submit"
+              disabled={saving}
               style={{ backgroundColor: activeTitleColor }}
-              className="w-full py-3.5 rounded-2xl text-white font-bold text-sm shadow-md hover:brightness-95 transition-all active:scale-98 flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full py-3.5 rounded-2xl text-white font-bold text-sm shadow-md hover:brightness-95 disabled:opacity-70 transition-all active:scale-98 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-wait"
             >
               <Sparkles className="w-4 h-4 text-[#FFF6A9]" />
-              <span>디자인 및 테마 적용하기</span>
+              <span>{saving ? '구글 시트에 설정 저장 중...' : '디자인 및 테마 적용하기'}</span>
             </button>
           </div>
 

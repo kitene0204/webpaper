@@ -594,7 +594,7 @@ export const RollingBoard: React.FC<RollingBoardProps> = ({
         >
           <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-5 md:gap-6">
             <div className="space-y-2 flex-1 min-w-0 pr-0 md:pr-4">
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+              <div className="flex flex-wrap items-center gap-2 py-0.5">
                 <span className={`px-3 py-1 rounded-full text-xs font-bold tracking-wide uppercase shadow-xs border shrink-0 ${badgeClass}`}>
                   {settings.schoolClass || '우리 반'}
                 </span>
