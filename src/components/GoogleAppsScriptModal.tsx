@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   Database, 
@@ -11,6 +11,8 @@ import {
   Sparkles, 
   HelpCircle,
   FileCode,
+  FileSpreadsheet,
+  Link2,
   RefreshCw
 } from 'lucide-react';
 import { GasService, DEFAULT_GAS_URL } from '../services/gasService';
@@ -43,6 +45,53 @@ export const GoogleAppsScriptModal: React.FC<GoogleAppsScriptModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [activeTab, setActiveTab] = useState<'setup' | 'code' | 'sheetsInfo'>('setup');
+  const [sheetName, setSheetName] = useState<string>(() => GasService.getSheetName());
+  const [sheetUrl, setSheetUrl] = useState<string>(() => GasService.getSheetUrl());
+  const [sheetUrlDraft, setSheetUrlDraft] = useState<string>(() => GasService.getSheetUrl());
+  const [isEditingSheetUrl, setIsEditingSheetUrl] = useState<boolean>(false);
+  const [savingSheetUrl, setSavingSheetUrl] = useState<boolean>(false);
+  const [sheetUrlSaved, setSheetUrlSaved] = useState<boolean>(false);
+  const [sheetUrlError, setSheetUrlError] = useState<string>('');
+  const [loadingSheetInfo, setLoadingSheetInfo] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    let cancelled = false;
+    setUrl(GasService.getGasUrl());
+    const cachedName = GasService.getSheetName();
+    const cachedUrl = GasService.getSheetUrl();
+    setSheetName(cachedName);
+    setSheetUrl(cachedUrl);
+    setSheetUrlDraft(cachedUrl);
+    setIsEditingSheetUrl(false);
+    setSheetUrlError('');
+
+    if (GasService.isConnected()) {
+      setLoadingSheetInfo(true);
+      Promise.all([
+        GasService.getSpreadsheetInfo(),
+        cachedUrl ? Promise.resolve(null) : GasService.getBoardConfigs(),
+      ])
+        .then(([info]) => {
+          if (cancelled) return;
+          const resolvedName = info.spreadsheetName || GasService.getSheetName();
+          const resolvedUrl = info.spreadsheetUrl || GasService.getSheetUrl();
+          if (resolvedName) setSheetName(resolvedName);
+          if (resolvedUrl) {
+            setSheetUrl(resolvedUrl);
+            setSheetUrlDraft(resolvedUrl);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingSheetInfo(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -72,6 +121,13 @@ export const GoogleAppsScriptModal: React.FC<GoogleAppsScriptModalProps> = ({
   const handleTestConnection = async () => {
     setTestStatus({ tested: false, loading: true, success: false, message: '연결 중...' });
     const res = await GasService.testConnection(url);
+    if (res.sheetName) {
+      setSheetName(res.sheetName);
+    }
+    if (res.sheetUrl) {
+      setSheetUrl(res.sheetUrl);
+      setSheetUrlDraft(res.sheetUrl);
+    }
     setTestStatus({
       tested: true,
       loading: false,
@@ -79,6 +135,26 @@ export const GoogleAppsScriptModal: React.FC<GoogleAppsScriptModalProps> = ({
       message: res.message,
       sheetName: res.sheetName,
     });
+  };
+
+  const handleSaveSheetUrl = async () => {
+    const trimmed = sheetUrlDraft.trim();
+    setSheetUrlError('');
+    if (trimmed && (!trimmed.startsWith('http') || trimmed.includes('script.google.com'))) {
+      setSheetUrlError('Apps Script 주소가 아닌 구글 스프레드시트 주소(https://docs.google.com/spreadsheets/...)를 입력해주세요.');
+      return;
+    }
+
+    setSavingSheetUrl(true);
+    try {
+      await GasService.saveSheetUrl(trimmed);
+      setSheetUrl(trimmed);
+      setSheetUrlSaved(true);
+      setIsEditingSheetUrl(false);
+      setTimeout(() => setSheetUrlSaved(false), 2000);
+    } finally {
+      setSavingSheetUrl(false);
+    }
   };
 
   const handleSaveUrl = () => {
@@ -93,11 +169,15 @@ export const GoogleAppsScriptModal: React.FC<GoogleAppsScriptModalProps> = ({
   const handleDisconnect = () => {
     GasService.setGasUrl('');
     setUrl('');
+    setSheetName('');
+    setSheetUrl('');
+    setSheetUrlDraft('');
     setTestStatus({ tested: false, loading: false, success: false, message: '' });
     onConnectionUpdated();
   };
 
   const isDefaultUrl = url.trim() === DEFAULT_GAS_URL;
+  const openSheetHref = GasService.getSpreadsheetOpenUrl(sheetUrl, sheetName);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
@@ -194,6 +274,105 @@ export const GoogleAppsScriptModal: React.FC<GoogleAppsScriptModalProps> = ({
                   </p>
                 </div>
               </div>
+
+              {/* Connected Google Sheet Quick Shortcut Card */}
+              {(GasService.isConnected() || url.trim()) && (
+                <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50/70 to-white border border-emerald-200 space-y-3 shadow-2xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                        <FileSpreadsheet className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-slate-800">연결된 내 구글 시트</span>
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800 font-bold truncate max-w-[230px]">
+                            {sheetName || (loadingSheetInfo ? '시트 정보 확인 중...' : '연동된 스프레드시트')}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          {sheetUrl
+                            ? '등록된 구글 시트 직링크로 바로 이동합니다.'
+                            : sheetName
+                              ? `'${sheetName}' 시트를 Google Drive에서 바로 엽니다.`
+                              : 'Google 스프레드시트 목록으로 이동합니다.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <a
+                      href={openSheetHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-xs transition-all flex items-center justify-center gap-1.5 shrink-0 active:scale-95"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>내 구글 시트 바로가기</span>
+                      <ExternalLink className="w-3.5 h-3.5 opacity-90" />
+                    </a>
+                  </div>
+
+                  {/* Optional Direct Spreadsheet URL Registration */}
+                  <div className="pt-2 border-t border-emerald-200/60 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-500 flex items-center gap-1">
+                        <Link2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          {sheetUrl
+                            ? '시트 직링크(docs.google.com)가 연결되어 있습니다.'
+                            : '더 빠르게 1초 만에 바로 열려면 시트 URL을 1회 등록해 둘 수 있어요.'}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {sheetUrlSaved && (
+                          <span className="text-emerald-700 font-bold flex items-center gap-0.5">
+                            <Check className="w-3 h-3" />
+                            <span>저장됨!</span>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSheetUrlError('');
+                            setIsEditingSheetUrl((prev) => !prev);
+                          }}
+                          className="text-emerald-700 hover:text-emerald-900 font-bold underline cursor-pointer"
+                        >
+                          {isEditingSheetUrl ? '접기' : sheetUrl ? '시트 직링크(URL) 수정' : '시트 직링크(URL) 직접 등록'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditingSheetUrl && (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="url"
+                            value={sheetUrlDraft}
+                            onChange={(e) => {
+                              setSheetUrlDraft(e.target.value);
+                              if (sheetUrlError) setSheetUrlError('');
+                            }}
+                            placeholder="https://docs.google.com/spreadsheets/d/..."
+                            className="flex-1 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-mono focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingSheetUrl}
+                            onClick={handleSaveSheetUrl}
+                            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold shrink-0 cursor-pointer transition-colors"
+                          >
+                            {savingSheetUrl ? '저장 중...' : '직링크 저장'}
+                          </button>
+                        </div>
+                        {sheetUrlError && (
+                          <p className="text-[11px] text-rose-600 font-semibold">{sheetUrlError}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* URL Input Form */}
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">

@@ -179,6 +179,7 @@ function doPost(e) {
           success: true, 
           message: '연결 성공!', 
           spreadsheetName: SpreadsheetApp.getActiveSpreadsheet().getName(),
+          spreadsheetUrl: SpreadsheetApp.getActiveSpreadsheet().getUrl(),
           serverTime: new Date().toISOString() 
         });
 

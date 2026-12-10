@@ -6,7 +6,10 @@ const STORAGE_KEY_STUDENTS = 'rolling_local_students_v2';
 const STORAGE_KEY_MESSAGES = 'rolling_local_messages_v2';
 const STORAGE_KEY_SETTINGS = 'rolling_board_settings_v2';
 const STORAGE_KEY_STUDENT_CONFIGS = 'rolling_student_configs_v1';
+const STORAGE_KEY_SHEET_URL = 'rolling_gas_sheet_url';
+const STORAGE_KEY_SHEET_NAME = 'rolling_gas_sheet_name';
 const CONFIG_SHEET_NAME = '_ROLLING_CONFIG_';
+const SHEET_META_KEY = '__SHEET_META__';
 
 // Initial sample data for instant exploration
 const INITIAL_STUDENTS: Student[] = [
@@ -303,6 +306,7 @@ export class GasService {
 
   public static setGasUrl(url: string) {
     const trimmed = (url || '').trim();
+    const changed = trimmed !== this.gasUrl;
     this.gasUrl = trimmed;
     if (typeof window !== 'undefined') {
       try {
@@ -312,10 +316,126 @@ export class GasService {
           // Explicitly disabled by user in settings
           localStorage.setItem(STORAGE_KEY_GAS_URL, 'none');
         }
+        if (changed) {
+          localStorage.removeItem(STORAGE_KEY_SHEET_URL);
+          localStorage.removeItem(STORAGE_KEY_SHEET_NAME);
+        }
       } catch (err) {
         console.warn('localStorage error', err);
       }
     }
+  }
+
+  public static getSheetUrl(): string {
+    if (typeof window === 'undefined') return '';
+    try {
+      return localStorage.getItem(STORAGE_KEY_SHEET_URL) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  public static setSheetUrl(sheetUrl: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const trimmed = (sheetUrl || '').trim();
+      if (trimmed) {
+        localStorage.setItem(STORAGE_KEY_SHEET_URL, trimmed);
+      } else {
+        localStorage.removeItem(STORAGE_KEY_SHEET_URL);
+      }
+    } catch (err) {
+      console.warn('setSheetUrl error', err);
+    }
+  }
+
+  public static getSheetName(): string {
+    if (typeof window === 'undefined') return '';
+    try {
+      return localStorage.getItem(STORAGE_KEY_SHEET_NAME) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  public static setSheetName(sheetName: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const trimmed = (sheetName || '').trim();
+      if (trimmed) {
+        localStorage.setItem(STORAGE_KEY_SHEET_NAME, trimmed);
+      } else {
+        localStorage.removeItem(STORAGE_KEY_SHEET_NAME);
+      }
+    } catch (err) {
+      console.warn('setSheetName error', err);
+    }
+  }
+
+  public static getSpreadsheetOpenUrl(sheetUrl?: string, sheetName?: string): string {
+    const direct = (sheetUrl || '').trim();
+    if (direct && direct.startsWith('http')) {
+      return direct;
+    }
+    const name = (sheetName || '').trim();
+    if (name) {
+      return `https://drive.google.com/drive/search?q=${encodeURIComponent(`type:spreadsheet ${name}`)}`;
+    }
+    return 'https://docs.google.com/spreadsheets/';
+  }
+
+  /**
+   * Fetch connected Google Spreadsheet metadata (name and direct URL when supported)
+   */
+  public static async getSpreadsheetInfo(
+    url?: string
+  ): Promise<{ success: boolean; spreadsheetName?: string; spreadsheetUrl?: string }> {
+    const targetUrl = (url || this.gasUrl).trim();
+    if (!targetUrl) {
+      return {
+        success: false,
+        spreadsheetName: this.getSheetName() || undefined,
+        spreadsheetUrl: this.getSheetUrl() || undefined,
+      };
+    }
+
+    try {
+      const response = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify({ action: 'ping' }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.success) {
+          if (typeof data.spreadsheetName === 'string' && data.spreadsheetName.trim()) {
+            this.setSheetName(data.spreadsheetName.trim());
+          }
+          if (typeof data.spreadsheetUrl === 'string' && data.spreadsheetUrl.trim().startsWith('http')) {
+            this.setSheetUrl(data.spreadsheetUrl.trim());
+          }
+          return {
+            success: true,
+            spreadsheetName: (data.spreadsheetName || this.getSheetName() || '').trim() || undefined,
+            spreadsheetUrl:
+              (typeof data.spreadsheetUrl === 'string' && data.spreadsheetUrl.trim().startsWith('http')
+                ? data.spreadsheetUrl.trim()
+                : this.getSheetUrl()) || undefined,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('getSpreadsheetInfo ping failed', err);
+    }
+
+    return {
+      success: false,
+      spreadsheetName: this.getSheetName() || undefined,
+      spreadsheetUrl: this.getSheetUrl() || undefined,
+    };
   }
 
   public static resetToDefaultGasUrl() {
@@ -333,30 +453,15 @@ export class GasService {
   /**
    * Test connection to Google Apps Script Web App
    */
-  public static async testConnection(url?: string): Promise<{ success: boolean; message: string; sheetName?: string }> {
+  public static async testConnection(
+    url?: string
+  ): Promise<{ success: boolean; message: string; sheetName?: string; sheetUrl?: string }> {
     const targetUrl = (url || this.gasUrl).trim();
     if (!targetUrl) {
       return { success: false, message: 'Google Apps Script URL을 입력해주세요.' };
     }
 
-    // Try GET first (Google Apps Script handles GET redirects cleanest across all browsers)
-    try {
-      const getUrl = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}action=getStudents&t=${Date.now()}`;
-      const response = await fetch(getUrl);
-      if (response.ok) {
-        const data = await response.json();
-        if (data && data.success) {
-          return {
-            success: true,
-            message: '구글 스프레드시트와 성공적으로 연결되었습니다!',
-            sheetName: '우리반 롤링페이퍼',
-          };
-        }
-      }
-    } catch {
-      // Fall through to POST
-    }
-
+    // Try POST ping first to obtain real spreadsheet name (and direct URL if supported)
     try {
       const response = await fetch(targetUrl, {
         method: 'POST',
@@ -369,15 +474,43 @@ export class GasService {
       if (response.ok) {
         const data = await response.json();
         if (data && data.success) {
+          const name = typeof data.spreadsheetName === 'string' ? data.spreadsheetName.trim() : '';
+          const directUrl =
+            typeof data.spreadsheetUrl === 'string' && data.spreadsheetUrl.trim().startsWith('http')
+              ? data.spreadsheetUrl.trim()
+              : '';
+          if (name) this.setSheetName(name);
+          if (directUrl) this.setSheetUrl(directUrl);
+
           return {
             success: true,
-            message: data.message || '연결 성공!',
-            sheetName: data.spreadsheetName || '구글 스프레드시트',
+            message: data.message || '구글 스프레드시트와 성공적으로 연결되었습니다!',
+            sheetName: name || this.getSheetName() || '구글 스프레드시트',
+            sheetUrl: directUrl || this.getSheetUrl() || undefined,
           };
         }
       }
-    } catch (err: any) {
-      // 
+    } catch {
+      // Fall through to GET getStudents
+    }
+
+    // Fallback to GET getStudents
+    try {
+      const getUrl = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}action=getStudents&t=${Date.now()}`;
+      const response = await fetch(getUrl);
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.success) {
+          return {
+            success: true,
+            message: '구글 스프레드시트와 성공적으로 연결되었습니다!',
+            sheetName: this.getSheetName() || '우리반 롤링페이퍼',
+            sheetUrl: this.getSheetUrl() || undefined,
+          };
+        }
+      }
+    } catch {
+      // Failed both GET and POST
     }
 
     return {
@@ -1056,6 +1189,7 @@ export class GasService {
         if (data && data.success && Array.isArray(data.messages)) {
           const rowIdsByStudent: Record<string, string[]> = {};
           const latestRemote: Record<string, { config: StudentBoardConfig; ts: number }> = {};
+          let latestSheetMeta: { sheetUrl?: string; ts: number } | null = null;
 
           for (const m of data.messages) {
             if (!m || typeof m.content !== 'string') continue;
@@ -1078,6 +1212,17 @@ export class GasService {
             }
 
             const ts = this.parseConfigTimestamp(parsed.updatedAt || m.createdAt);
+
+            if (studentKey === SHEET_META_KEY) {
+              if (!latestSheetMeta || ts >= latestSheetMeta.ts) {
+                latestSheetMeta = {
+                  sheetUrl: typeof parsed.sheetUrl === 'string' ? parsed.sheetUrl : '',
+                  ts,
+                };
+              }
+              continue;
+            }
+
             const existing = latestRemote[studentKey];
             if (!existing || ts >= existing.ts) {
               latestRemote[studentKey] = {
@@ -1091,6 +1236,10 @@ export class GasService {
           }
 
           this.remoteConfigRowIds = rowIdsByStudent;
+
+          if (latestSheetMeta && typeof latestSheetMeta.sheetUrl === 'string') {
+            this.setSheetUrl(latestSheetMeta.sheetUrl);
+          }
 
           for (const [studentKey, remoteEntry] of Object.entries(latestRemote)) {
             const localCfg = localConfigs[studentKey];
@@ -1108,6 +1257,78 @@ export class GasService {
     }
 
     return localConfigs;
+  }
+
+  private static async saveRemoteConfigRow(
+    key: string,
+    payloadObj: Record<string, any>,
+    idPrefix: string
+  ): Promise<boolean> {
+    if (!this.isConnected()) return true;
+
+    const oldIds = [...(this.remoteConfigRowIds[key] || [])];
+    const newId = `${idPrefix}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+
+    try {
+      const response = await fetch(this.gasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'addMessage',
+          studentName: CONFIG_SHEET_NAME,
+          id: newId,
+          author: key,
+          content: JSON.stringify(payloadObj),
+          sticker: '⚙️',
+          color: 'white',
+          font: 'pretendard',
+          isSecret: false,
+          createdAt: payloadObj.updatedAt || new Date().toISOString(),
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.success) {
+          this.remoteConfigRowIds[key] = [newId];
+          // Clean up previous config rows for this key only after new row succeeded
+          for (const oldId of oldIds) {
+            if (!oldId || oldId === newId) continue;
+            try {
+              await fetch(this.gasUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({
+                  action: 'deleteMessage',
+                  studentName: CONFIG_SHEET_NAME,
+                  messageId: oldId,
+                }),
+              });
+            } catch {
+              // Best-effort cleanup; ignore transient errors
+            }
+          }
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn(`GAS saveRemoteConfigRow (${key}) error, saved locally`, err);
+    }
+
+    return true;
+  }
+
+  /**
+   * Persist direct Google Sheets URL locally and to `_ROLLING_CONFIG_` under `__SHEET_META__`.
+   */
+  public static async saveSheetUrl(sheetUrl: string): Promise<boolean> {
+    const trimmed = (sheetUrl || '').trim();
+    this.setSheetUrl(trimmed);
+    return this.saveRemoteConfigRow(
+      SHEET_META_KEY,
+      { sheetUrl: trimmed, updatedAt: new Date().toISOString() },
+      'meta'
+    );
   }
 
   /**
@@ -1139,58 +1360,7 @@ export class GasService {
       this.saveLocalStudents(updatedStudents);
     }
 
-    if (this.isConnected()) {
-      const oldIds = [...(this.remoteConfigRowIds[trimmedName] || [])];
-      const newId = 'cfg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
-
-      try {
-        const response = await fetch(this.gasUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'addMessage',
-            studentName: CONFIG_SHEET_NAME,
-            id: newId,
-            author: trimmedName,
-            content: JSON.stringify(config),
-            sticker: '⚙️',
-            color: 'white',
-            font: 'pretendard',
-            isSecret: false,
-            createdAt: config.updatedAt,
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data && data.success) {
-            this.remoteConfigRowIds[trimmedName] = [newId];
-            // Clean up previous config rows for this student only after new row succeeded
-            for (const oldId of oldIds) {
-              if (!oldId || oldId === newId) continue;
-              try {
-                await fetch(this.gasUrl, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                  body: JSON.stringify({
-                    action: 'deleteMessage',
-                    studentName: CONFIG_SHEET_NAME,
-                    messageId: oldId,
-                  }),
-                });
-              } catch {
-                // Best-effort cleanup; ignore transient errors
-              }
-            }
-            return true;
-          }
-        }
-      } catch (err) {
-        console.warn('GAS saveStudentBoardConfig error, saved locally', err);
-      }
-    }
-
-    return true;
+    return this.saveRemoteConfigRow(trimmedName, config, 'cfg');
   }
 
   public static updateAllStudentsGradeClass(newGradeClass: string): Student[] {
